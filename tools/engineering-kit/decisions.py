@@ -71,21 +71,33 @@ def check_decisions(root: str | Path, cfg: dict[str, object]) -> tuple[list[str]
     decisions = list(cfg.get("decisions", []))
     problems: list[str] = []
     rows: list[dict[str, object]] = []
+    valid_decisions: list[dict[str, object]] = []
     for dec in decisions:
         did = str(dec.get("id", "<unnamed>"))
         if not dec.get("evidence"):
             problems.append(f"{did}: missing evidence")
-        if dec.get("kind") == "design_change" and dec.get("status") not in ("proposed", "approved", "rejected"):
+        refs = dec.get("refs")
+        fields = dec.get("fields")
+        if not isinstance(refs, list) or not isinstance(fields, list):
+            problems.append(f"{did}: 'refs' and 'fields' must be lists")
+            continue
+        status = dec.get("status")
+        if dec.get("kind") == "design_change" and status not in ("proposed", "approved", "rejected"):
             problems.append(f"{did}: design_change requires status in proposed|approved|rejected")
+        if status is not None and status != "approved":
+            continue
+        if dec.get("kind") == "design_change" and status != "approved":
+            continue
+        valid_decisions.append(dec)
     for ref, field, old, new in diff_changes(root_p, cfg):
         matched = [
-            str(d["id"])
-            for d in decisions
-            if ref in d.get("refs", []) and (field in d.get("fields", []) or "*" in d.get("fields", []))
+            str(d.get("id", "<unnamed>"))
+            for d in valid_decisions
+            if ref in d["refs"] and (field in d["fields"] or "*" in d["fields"])
         ]
         rows.append({"ref": ref, "field": field, "old": old, "new": new, "decisions": matched})
         if not matched:
-            problems.append(f"{cfg['source']} {ref}.{field}: {old!r} -> {new!r} has no decision entry")
+            problems.append(f"{cfg['source']} {ref}.{field}: {old!r} -> {new!r} has no approved decision entry")
     return problems, rows
 
 

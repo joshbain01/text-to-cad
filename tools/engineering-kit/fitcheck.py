@@ -18,6 +18,13 @@ import math
 from pathlib import Path
 
 
+def _finite(val: object, label: str) -> float:
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"non-finite numeric value for {label}: {val!r}")
+    return f
+
+
 def _rect_circle_clearance(bbox: list[float], cx: float, cy: float, radius: float) -> float:
     x0, y0, x1, y1 = bbox
     nx = max(x0, min(cx, x1))
@@ -29,15 +36,15 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
     """Return structured fit report {ok, checks: [{name, ok, margin_mm, detail}]}."""
     checks: list[dict[str, object]] = []
 
-    bx0, by0, bx1, by1 = [float(v) for v in board["outline_bbox"]]
-    board_r = float(board.get("corner_radius", 0.0))
-    board_thickness = float(board.get("thickness", 1.6))
+    bx0, by0, bx1, by1 = [_finite(v, "outline_bbox") for v in board["outline_bbox"]]
+    board_r = _finite(board.get("corner_radius", 0.0), "corner_radius")
+    board_thickness = _finite(board.get("thickness", 1.6), "thickness")
 
     cav = enclosure["inner_cavity"]
-    cx0, cy0, cz0 = [float(v) for v in cav["min"]]
-    cx1, cy1, cz1 = [float(v) for v in cav["max"]]
-    inner_r = float(enclosure.get("inner_corner_radius", 0.0))
-    wall_tol = float(enclosure.get("min_wall_clearance", 0.2))
+    cx0, cy0, cz0 = [_finite(v, "inner_cavity.min") for v in cav["min"]]
+    cx1, cy1, cz1 = [_finite(v, "inner_cavity.max") for v in cav["max"]]
+    inner_r = _finite(enclosure.get("inner_corner_radius", 0.0), "inner_corner_radius")
+    wall_tol = _finite(enclosure.get("min_wall_clearance", 0.2), "min_wall_clearance")
 
     # 1. Wall clearance
     margins = [bx0 - cx0, cx1 - bx1, by0 - cy0, cy1 - by1]
@@ -63,27 +70,40 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
             }
         )
 
-    # 3. Mounting holes vs standoff pilot holes
+    # 3. Mounting holes vs standoff pilot holes (bidirectional)
     holes = list(board.get("mounting_holes", []))
     standoffs = list(enclosure.get("standoffs", []))
-    align_tol = float(enclosure.get("hole_alignment_tol", 0.25))
+    align_tol = _finite(enclosure.get("hole_alignment_tol", 0.25), "hole_alignment_tol")
     worst_align = align_tol
-    unmatched = 0
+    unmatched_holes = 0
     for h in holes:
-        hx, hy = float(h["x"]), float(h["y"])
+        hx, hy = _finite(h["x"], "hole.x"), _finite(h["y"], "hole.y")
         if not standoffs:
-            unmatched += 1
+            unmatched_holes += 1
             continue
-        best = min(math.hypot(hx - float(s["x"]), hy - float(s["y"])) for s in standoffs)
+        best = min(math.hypot(hx - _finite(s["x"], "standoff.x"), hy - _finite(s["y"], "standoff.y")) for s in standoffs)
         worst_align = min(worst_align, align_tol - best)
         if best > align_tol:
-            unmatched += 1
+            unmatched_holes += 1
+    unmatched_standoffs = 0
+    for s in standoffs:
+        sx, sy = _finite(s["x"], "standoff.x"), _finite(s["y"], "standoff.y")
+        if not holes:
+            unmatched_standoffs += 1
+            continue
+        best = min(math.hypot(sx - _finite(h["x"], "hole.x"), sy - _finite(h["y"], "hole.y")) for h in holes)
+        worst_align = min(worst_align, align_tol - best)
+        if best > align_tol:
+            unmatched_standoffs += 1
     checks.append(
         {
             "name": "mounting_hole_alignment",
-            "ok": unmatched == 0,
+            "ok": unmatched_holes == 0 and unmatched_standoffs == 0,
             "margin_mm": round(worst_align, 4),
-            "detail": f"holes={len(holes)} standoffs={len(standoffs)} unmatched={unmatched} tol={align_tol:.2f}mm",
+            "detail": (
+                f"holes={len(holes)} standoffs={len(standoffs)} "
+                f"unmatched_holes={unmatched_holes} unmatched_standoffs={unmatched_standoffs} tol={align_tol:.2f}mm"
+            ),
         }
     )
 
@@ -93,11 +113,15 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
     collisions: list[str] = []
     for p in parts:
         ref = str(p["ref"])
-        bbox = [float(v) for v in p["bbox"]]
+        bbox = [_finite(v, f"{ref}.bbox") for v in p["bbox"]]
         side = str(p.get("side", "top"))
         for s in standoffs:
-            sx, sy = float(s["x"]), float(s["y"])
-            r_keep = float(s.get("screw_head_radius", 2.5)) if side == "top" else float(s.get("outer_radius", 3.0))
+            sx, sy = _finite(s["x"], "standoff.x"), _finite(s["y"], "standoff.y")
+            r_keep = (
+                _finite(s.get("screw_head_radius", 2.5), "screw_head_radius")
+                if side == "top"
+                else _finite(s.get("outer_radius", 3.0), "outer_radius")
+            )
             clr = _rect_circle_clearance(bbox, sx, sy, r_keep)
             worst_keepout = min(worst_keepout, clr)
             if clr < 0.0:
@@ -115,19 +139,19 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
 
     # 5. Connector-to-port alignment
     ports = list(enclosure.get("ports", []))
-    port_tol = float(enclosure.get("port_alignment_tol", 0.5))
+    port_tol = _finite(enclosure.get("port_alignment_tol", 0.5), "port_alignment_tol")
     connectors = [p for p in parts if p.get("port")]
     port_mismatches: list[str] = []
     worst_port = port_tol
     for port in ports:
         pname = str(port["name"])
-        px, py = float(port["x"]), float(port["y"])
+        px, py = _finite(port["x"], f"port.{pname}.x"), _finite(port["y"], f"port.{pname}.y")
         match = next((c for c in connectors if str(c.get("port")) == pname), None)
         if match is None:
             port_mismatches.append(f"{pname}:no_connector")
             worst_port = min(worst_port, -port_tol)
             continue
-        mx0, my0, mx1, my1 = [float(v) for v in match["bbox"]]
+        mx0, my0, mx1, my1 = [_finite(v, f"connector.{pname}.bbox") for v in match["bbox"]]
         dist = math.hypot((mx0 + mx1) / 2.0 - px, (my0 + my1) / 2.0 - py)
         worst_port = min(worst_port, port_tol - dist)
         if dist > port_tol:
@@ -142,9 +166,12 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
             }
         )
 
-    # 6. Z-height clearance below lid
-    standoff_z = float(enclosure.get("standoff_top_z", cz0))
-    tallest_top = max((float(p.get("height", 0.0)) for p in parts if str(p.get("side", "top")) == "top"), default=0.0)
+    # 6. Z-height clearance below lid (top) and above floor (bottom)
+    standoff_z = _finite(enclosure.get("standoff_top_z", cz0), "standoff_top_z")
+    tallest_top = max(
+        (_finite(p.get("height", 0.0), f"{p['ref']}.height") for p in parts if str(p.get("side", "top")) == "top"),
+        default=0.0,
+    )
     top_z = standoff_z + board_thickness + tallest_top
     z_margin = cz1 - top_z
     checks.append(
@@ -155,6 +182,20 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
             "detail": f"top_z={top_z:.2f}mm inner_lid={cz1:.2f}mm margin={z_margin:.2f}mm",
         }
     )
+    tallest_bottom = max(
+        (_finite(p.get("height", 0.0), f"{p['ref']}.height") for p in parts if str(p.get("side", "top")) == "bottom"),
+        default=0.0,
+    )
+    bottom_margin = (standoff_z - cz0) - tallest_bottom
+    if tallest_bottom > 0.0:
+        checks.append(
+            {
+                "name": "z_floor_clearance",
+                "ok": bottom_margin >= 0.0,
+                "margin_mm": round(bottom_margin, 4),
+                "detail": f"under_board={standoff_z - cz0:.2f}mm bottom_tallest={tallest_bottom:.2f}mm margin={bottom_margin:.2f}mm",
+            }
+        )
 
     return {"ok": all(bool(c["ok"]) for c in checks), "checks": checks}
 

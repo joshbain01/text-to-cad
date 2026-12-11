@@ -190,6 +190,23 @@ def cmd_feature_map(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _pid_looks_like_cad(pid: int) -> bool:
+    proc_cmdline = Path(f"/proc/{pid}/cmdline")
+    if not proc_cmdline.exists():
+        return True
+    try:
+        raw = proc_cmdline.read_bytes().decode("utf-8", "replace").lower()
+    except OSError:
+        return True
+    return "python" in raw or "cad" in raw
+
+
+def _validate_run_id(run_id: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", run_id):
+        raise SystemExit(f"invalid --run-id {run_id!r}: must match [A-Za-z0-9._-]{{1,64}}")
+    return run_id
+
+
 def _stop_manifest(manifest_path: Path) -> dict[str, object]:
     record: dict[str, object] = {"manifest": str(manifest_path), "stopped_pid": None, "removed_dir": False}
     try:
@@ -201,7 +218,7 @@ def _stop_manifest(manifest_path: Path) -> dict[str, object]:
     state_dir = data.get("state_dir")
     pid = int(data.get("pid") or 0)
 
-    if engine_dir and _pid_alive(pid):
+    if engine_dir and _pid_alive(pid) and _pid_looks_like_cad(pid):
         env = {
             **os.environ,
             "PYTHONPATH": str(CAD_SRC),
@@ -221,13 +238,13 @@ def _stop_manifest(manifest_path: Path) -> dict[str, object]:
         deadline = time.monotonic() + 3.0
         while _pid_alive(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
-        if _pid_alive(pid):
+        if _pid_alive(pid) and _pid_looks_like_cad(pid):
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
             time.sleep(0.1)
-        if _pid_alive(pid):
+        if _pid_alive(pid) and _pid_looks_like_cad(pid):
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -244,7 +261,8 @@ def _stop_manifest(manifest_path: Path) -> dict[str, object]:
 def cmd_cleanup(args: argparse.Namespace) -> int:
     manifests = _iter_run_manifests()
     if args.run_id:
-        manifests = [m for m in manifests if m.parent.name == f"run-{args.run_id}"]
+        run_id = _validate_run_id(args.run_id)
+        manifests = [m for m in manifests if m.parent.name == f"run-{run_id}"]
 
     if args.dry_run:
         payload = {
@@ -270,7 +288,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 
 
 def cmd_drive(args: argparse.Namespace) -> int:
-    run_id = args.run_id or f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    run_id = _validate_run_id(args.run_id) if args.run_id else f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     scratch_dir = SCRATCH_ROOT / f"run-{run_id}"
     evidence_dir = EVIDENCE_ROOT / run_id
     plan = {
@@ -430,21 +448,23 @@ def cmd_drive(args: argparse.Namespace) -> int:
             }
         )
         transcript.append(f"formal/check.py -> exit={fproc.returncode}")
+    except Exception as exc:  # noqa: BLE001 - persist evidence before exiting on unexpected drive errors
+        results.append({"step": "unexpected_error", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        transcript.append(f"ERROR: {type(exc).__name__}: {exc}")
     finally:
         if not args.keep_running:
             _stop_manifest(manifest_path)
             transcript.append(f"AUTO-CLEANUP stopped pid={pid}, removed {scratch_dir}")
-
-    overall_ok = all(bool(r["ok"]) for r in results)
-    evidence = {
-        "run_id": run_id,
-        "ok": overall_ok,
-        "engine_pid": pid,
-        "endpoint": url,
-        "results": results,
-    }
-    (evidence_dir / "evidence.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (evidence_dir / "transcript.log").write_text("\n".join(transcript) + "\n", encoding="utf-8")
+        overall_ok = bool(results) and all(bool(r["ok"]) for r in results)
+        evidence = {
+            "run_id": run_id,
+            "ok": overall_ok,
+            "engine_pid": pid,
+            "endpoint": url,
+            "results": results,
+        }
+        (evidence_dir / "evidence.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        (evidence_dir / "transcript.log").write_text("\n".join(transcript) + "\n", encoding="utf-8")
 
     if args.json:
         print(json.dumps({**evidence, "evidence_dir": str(evidence_dir)}, indent=2, sort_keys=True))

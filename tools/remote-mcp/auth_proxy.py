@@ -32,19 +32,31 @@ class ProxyState:
         upstream_url: str,
         upstream_token: str = "",
         files_root: Path | None = None,
+        max_body_bytes: int = 10 * 1024 * 1024,
+        upstream_timeout: float = 120.0,
     ) -> None:
         self.token = token
         self.upstream_url = upstream_url.rstrip("/")
         self.upstream_token = upstream_token
         self.files_root = files_root.resolve() if files_root is not None else None
+        self.max_body_bytes = max_body_bytes
+        self.upstream_timeout = upstream_timeout
         self.lock = threading.Lock()
+        self._drained = threading.Condition(self.lock)
         self.active_reads = 0
 
     def authorized(self, header_value: str | None) -> bool:
         if not header_value or not header_value.startswith("Bearer "):
             return False
         presented = header_value[len("Bearer ") :]
-        return bool(self.token) and hmac.compare_digest(presented, self.token)
+        return bool(self.token) and hmac.compare_digest(
+            presented.encode("utf-8", "surrogatepass"),
+            self.token.encode("utf-8"),
+        )
+
+    def drain_reads(self, timeout: float = 5.0) -> bool:
+        with self._drained:
+            return self._drained.wait_for(lambda: self.active_reads == 0, timeout=timeout)
 
     def resolve_file(self, rel: str) -> Path | None:
         if self.files_root is None:
@@ -65,6 +77,7 @@ def make_handler(state: ProxyState) -> type[http.server.BaseHTTPRequestHandler]:
 
     class AuthProxyHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30
 
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -89,7 +102,24 @@ def make_handler(state: ProxyState) -> type[http.server.BaseHTTPRequestHandler]:
         def _forward_mcp(self) -> None:
             if not self._require_auth():
                 return
-            length = int(self.headers.get("Content-Length") or 0)
+            if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                self._send_json(501, {"error": "chunked transfer-encoding not supported"}, close=True)
+                return
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid Content-Length"}, close=True)
+                    return
+                if length < 0:
+                    self._send_json(400, {"error": "negative Content-Length"}, close=True)
+                    return
+                if length > state.max_body_bytes:
+                    self._send_json(413, {"error": "payload too large"}, close=True)
+                    return
             payload = self.rfile.read(length) if length > 0 else b""
             fwd_headers = {
                 "Accept": self.headers.get("Accept", "application/json, text/event-stream"),
@@ -101,7 +131,11 @@ def make_handler(state: ProxyState) -> type[http.server.BaseHTTPRequestHandler]:
                     fwd_headers[h] = val
             if state.upstream_token:
                 fwd_headers["Authorization"] = f"Bearer {state.upstream_token}"
-            conn = http.client.HTTPConnection(parsed_upstream.hostname, parsed_upstream.port, timeout=30)
+            conn = http.client.HTTPConnection(
+                parsed_upstream.hostname,
+                parsed_upstream.port,
+                timeout=state.upstream_timeout,
+            )
             try:
                 conn.request(self.command, "/mcp", body=payload, headers=fwd_headers)
                 resp = conn.getresponse()
@@ -114,6 +148,10 @@ def make_handler(state: ProxyState) -> type[http.server.BaseHTTPRequestHandler]:
                 self.send_header("Content-Length", str(len(resp_body)))
                 self.end_headers()
                 self.wfile.write(resp_body)
+            except TimeoutError:
+                self._send_json(504, {"error": "upstream timeout"}, close=True)
+            except (OSError, http.client.HTTPException):
+                self._send_json(502, {"error": "upstream unavailable"}, close=True)
             finally:
                 conn.close()
 
@@ -127,32 +165,34 @@ def make_handler(state: ProxyState) -> type[http.server.BaseHTTPRequestHandler]:
                     return
                 target = state.resolve_file(path[len("/files/") :])
                 if target is None:
-                    self._send_json(404, {"error": "file not found"})
+                    self._send_json(404, {"error": "file not found"}, close=True)
                     return
                 with state.lock:
                     state.active_reads += 1
                 try:
                     data = target.read_bytes()
                 finally:
-                    with state.lock:
+                    with state._drained:
                         state.active_reads -= 1
+                        if state.active_reads == 0:
+                            state._drained.notify_all()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            self._send_json(404, {"error": "not found"})
+            self._send_json(404, {"error": "not found"}, close=True)
 
         def do_POST(self) -> None:
             if urlsplit(self.path).path != "/mcp":
-                self._send_json(404, {"error": "not found"})
+                self._send_json(404, {"error": "not found"}, close=True)
                 return
             self._forward_mcp()
 
         def do_DELETE(self) -> None:
             if urlsplit(self.path).path != "/mcp":
-                self._send_json(404, {"error": "not found"})
+                self._send_json(404, {"error": "not found"}, close=True)
                 return
             self._forward_mcp()
 
@@ -191,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        state.drain_reads(timeout=5.0)
         server.server_close()
     return 0
 

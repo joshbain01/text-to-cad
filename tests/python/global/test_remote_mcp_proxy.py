@@ -140,6 +140,56 @@ class RemoteMcpProxyTests(unittest.TestCase):
                 hresp = conn.getresponse()
                 self.assertEqual(hresp.status, 200)
                 self.assertTrue(json.loads(hresp.read().decode("utf-8"))["ok"])
+                conn.close()
+
+                # 5. Non-ASCII auth returns 401 (no TypeError); chunked returns 501; oversized returns 413
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("POST", "/mcp", body=b"{}", headers={"Authorization": "Bearer \xe9"})
+                na_resp = conn.getresponse()
+                self.assertEqual(na_resp.status, 401)
+                na_resp.read()
+                conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/mcp",
+                    body=b"0\r\n\r\n",
+                    headers={"Authorization": "Bearer gateway-secret-token", "Transfer-Encoding": "chunked"},
+                )
+                ch_resp = conn.getresponse()
+                self.assertEqual(ch_resp.status, 501)
+                ch_resp.read()
+                conn.close()
+
+                state.max_body_bytes = 8
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/mcp",
+                    body=b"0123456789",
+                    headers={"Authorization": "Bearer gateway-secret-token"},
+                )
+                big_resp = conn.getresponse()
+                self.assertEqual(big_resp.status, 413)
+                big_resp.read()
+                conn.close()
+
+                # 6. Dead upstream returns 502 instead of raw handler crash
+                state.max_body_bytes = 64 * 1024
+                upstream.shutdown()
+                upstream.server_close()
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/mcp",
+                    body=b"{}",
+                    headers={"Authorization": "Bearer gateway-secret-token"},
+                )
+                bad_gw = conn.getresponse()
+                self.assertEqual(bad_gw.status, 502)
+                bad_gw.read()
+                self.assertTrue(state.drain_reads(timeout=1.0))
             finally:
                 conn.close()
                 proxy.shutdown()
@@ -150,23 +200,35 @@ class RemoteMcpProxyTests(unittest.TestCase):
     def test_rotate_token_atomically_replaces_token_and_preserves_0600_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "config.env"
-            cfg.write_text("OTHER=keep\nCAD_GATEWAY_TOKEN=old-token\n", encoding="utf-8")
+            cfg.write_text("OTHER=keep\nexport CAD_GATEWAY_TOKEN=old-token\n", encoding="utf-8")
             cfg.chmod(0o600)
             proc = subprocess.run(
-                ["bash", str(ROTATE_PATH), str(cfg)],
+                ["bash", str(ROTATE_PATH), str(cfg), "sleep 0.2 &"],
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=5,
                 env={"PATH": "/usr/bin:/bin", "PYTHON_BIN": sys.executable},
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            new_token = proc.stdout.strip()
+            new_token = proc.stdout.strip().splitlines()[0]
             self.assertGreater(len(new_token), 40)
             self.assertNotEqual(new_token, "old-token")
             text = cfg.read_text(encoding="utf-8")
             self.assertIn("OTHER=keep\n", text)
-            self.assertIn(f"CAD_GATEWAY_TOKEN={new_token}\n", text)
+            self.assertIn(f"export CAD_GATEWAY_TOKEN={new_token}\n", text)
             self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+
+            # Second immediate rotation must not block on the backgrounded restart child (fd 9 released)
+            proc2 = subprocess.run(
+                ["bash", str(ROTATE_PATH), str(cfg)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+                env={"PATH": "/usr/bin:/bin", "PYTHON_BIN": sys.executable},
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
 
 
 if __name__ == "__main__":

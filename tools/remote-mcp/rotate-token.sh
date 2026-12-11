@@ -29,7 +29,12 @@ if os.path.exists(path):
     text = open(path, encoding="utf-8").read()
 else:
     text = ""
-text, n = re.subn(r"^CAD_GATEWAY_TOKEN=.*$", lambda _m: "CAD_GATEWAY_TOKEN=" + token, text, flags=re.M)
+text, n = re.subn(
+    r"^(export\s+)?CAD_GATEWAY_TOKEN=.*$",
+    lambda m: f"{m.group(1) or ''}CAD_GATEWAY_TOKEN={token}",
+    text,
+    flags=re.M,
+)
 if not n:
     sep = "" if (not text or text.endswith("\n")) else "\n"
     text += f"{sep}CAD_GATEWAY_TOKEN={token}\n"
@@ -56,8 +61,13 @@ finally:
     os.close(dfd)
 PY
 
-if [[ -n "$RESTART_CMD" ]]; then
-  eval "$RESTART_CMD"
-fi
+# Release lock before running restart so child processes cannot inherit fd 9.
+flock -u 9
+exec 9>&-
 
+# Print the rotated token before running restart so a restart failure never loses it.
 echo "$NEW_TOKEN"
+
+if [[ -n "$RESTART_CMD" ]]; then
+  bash -c "$RESTART_CMD"
+fi

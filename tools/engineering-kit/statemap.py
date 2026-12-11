@@ -84,9 +84,11 @@ def compute_blockers(
 
     memo: dict[str, dict[str, list[str]]] = {}
 
-    def roots(did: str) -> dict[str, list[str]]:
+    def roots(did: str, seen: frozenset[str] = frozenset()) -> dict[str, list[str]]:
         if did in memo:
             return memo[did]
+        if did in seen:
+            return {did: [did]}
         out: dict[str, list[str]] = {}
         eff_idx = STATES.index(str(results[did]["effective"]))
         if own_reasons[did] and eff_idx < _terminal_idx(by_id[did]):
@@ -94,7 +96,7 @@ def compute_blockers(
         for dep in by_id[did].get("depends", []):
             dep_id = str(dep)
             if STATES.index(str(results[dep_id]["effective"])) < _terminal_idx(by_id[dep_id]):
-                for root_id, chain in roots(dep_id).items():
+                for root_id, chain in roots(dep_id, seen | {did}).items():
                     if root_id not in out or len(chain) + 1 < len(out[root_id]):
                         out[root_id] = [did, *chain]
         memo[did] = out

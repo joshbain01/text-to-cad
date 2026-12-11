@@ -44,10 +44,18 @@ def evaluate_dag(
 ) -> dict[str, object]:
     """Evaluate a DAG of stages [{id, target, inputs, depends, checks}].
 
-    Transitive staleness rule: a stage cannot be approved if its content stamp is stale,
-    any attached check failed, or any upstream dependency is stale/failed.
+    Transitive freshness rule (matching formal/DesignGate.tla):
+    - Duplicate stage IDs are rejected.
+    - Every upstream dependency's target is automatically included in the dependent's
+      checked inputs so rebuilding an upstream output invalidates downstream stamps.
+    - A stage with no target and no checks/depends fails closed.
     """
-    by_id = {str(s["id"]): s for s in stages}
+    by_id: dict[str, dict[str, object]] = {}
+    for s in stages:
+        sid = str(s["id"])
+        if sid in by_id:
+            raise ValueError(f"duplicate stage id: {sid}")
+        by_id[sid] = s
     results = check_results or {}
     memo: dict[str, dict[str, object]] = {}
 
@@ -56,16 +64,28 @@ def evaluate_dag(
             return memo[sid]
         if sid in stack:
             return {"id": sid, "ok": False, "stale": ["<cycle>"], "failed_checks": [], "blocked_by": [sid]}
+        if sid not in by_id:
+            return {"id": sid, "ok": False, "stale": [f"<unknown stage {sid}>"], "failed_checks": [], "blocked_by": []}
         st = by_id[sid]
         target = st.get("target")
-        inputs = list(st.get("inputs", []))
-        own_stale = stale_inputs(root, str(target), inputs) if target else []
-        failed_checks = [c for c in st.get("checks", []) if not results.get(str(c), False)]
+        deps = [str(d) for d in st.get("depends", [])]
+        inputs = [str(i) for i in st.get("inputs", [])]
+        for dep in deps:
+            dep_target = by_id.get(dep, {}).get("target")
+            if dep_target and str(dep_target) not in inputs:
+                inputs.append(str(dep_target))
+        if target:
+            own_stale = stale_inputs(root, str(target), inputs)
+        elif inputs or (not st.get("checks") and not deps):
+            own_stale = ["<missing target>"]
+        else:
+            own_stale = []
+        failed_checks = [str(c) for c in st.get("checks", []) if not results.get(str(c), False)]
         blocked_by: list[str] = []
-        for dep in st.get("depends", []):
-            dep_res = eval_one(str(dep), stack | {sid})
+        for dep in deps:
+            dep_res = eval_one(dep, stack | {sid})
             if not dep_res["ok"]:
-                blocked_by.append(str(dep))
+                blocked_by.append(dep)
         ok = (not own_stale) and (not failed_checks) and (not blocked_by)
         out = {
             "id": sid,
@@ -111,10 +131,18 @@ def main(argv: list[str] | None = None) -> int:
     cfg = json.loads((root / args.file).read_text(encoding="utf-8"))
     waiver_probs = validate_waivers(cfg.get("waivers", []))
     check_results: dict[str, bool] = {}
-    for cname, cmd in cfg.get("commands", {}).items():
-        proc = subprocess.run(cmd, cwd=str(root), shell=False, capture_output=True, text=True, check=False)
-        check_results[str(cname)] = proc.returncode == 0
+    commands = cfg.get("commands", {})
+    for cname, cmd in commands.items():
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
+            raise SystemExit(f"invalid command for check '{cname}': expected non-empty list of strings")
+        try:
+            proc = subprocess.run(cmd, cwd=str(root), shell=False, capture_output=True, text=True, check=False, timeout=300)
+            check_results[str(cname)] = proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            check_results[str(cname)] = False
     for cname, passed in cfg.get("check_results", {}).items():
+        if str(cname) in commands:
+            raise SystemExit(f"static check_results cannot override command '{cname}'")
         check_results[str(cname)] = bool(passed)
     dag = evaluate_dag(root, cfg.get("stages", []), check_results=check_results)
     ok = dag["ok"] and not waiver_probs

@@ -81,14 +81,16 @@ class Mesh:
         self.faces: list[tuple[int, int, int]] = []
         self.degenerate = 0
         for tri in tris:
-            ids = tuple(self._vertex(v, weld) for v in tri)
-            if len(set(ids)) < 3:
+            if not all(math.isfinite(c) for v in tri for c in v):
+                raise ValueError("STL contains non-finite (NaN/Inf) vertex coordinates")
+            keys = tuple((round(v[0] / weld), round(v[1] / weld), round(v[2] / weld)) for v in tri)
+            if len(set(keys)) < 3:
                 self.degenerate += 1
                 continue
+            ids = tuple(self._vertex(v, k) for v, k in zip(tri, keys))
             self.faces.append((ids[0], ids[1], ids[2]))
 
-    def _vertex(self, v: tuple[float, float, float], weld: float) -> int:
-        key = (round(v[0] / weld), round(v[1] / weld), round(v[2] / weld))
+    def _vertex(self, v: tuple[float, float, float], key: tuple[int, int, int]) -> int:
         if key not in self.vid:
             self.vid[key] = len(self.verts)
             self.verts.append((float(v[0]), float(v[1]), float(v[2])))
@@ -300,11 +302,15 @@ def check_mesh(
     if expected_holes is not None:
         report.add("hole_count", len(hole_loops) == expected_holes, f"got={len(hole_loops)} expected={expected_holes}")
     if expected_hole_diameter is not None:
-        ok_d = bool(hole_loops) and all(abs(h["diameter"] - expected_hole_diameter) <= hole_tol for h in hole_loops)
+        roundness_tol = 0.08
+        ok_d = bool(hole_loops) and all(
+            abs(h["diameter"] - expected_hole_diameter) <= hole_tol and h["roundness"] <= roundness_tol
+            for h in hole_loops
+        )
         report.add(
             "hole_diameter",
             ok_d,
-            f"diameters={[round(h['diameter'], 3) for h in hole_loops]} expected={expected_hole_diameter} tol={hole_tol}",
+            f"diameters={[round(h['diameter'], 3) for h in hole_loops]} roundness={[round(h['roundness'], 3) for h in hole_loops]} expected={expected_hole_diameter} tol={hole_tol}",
         )
     return report
 

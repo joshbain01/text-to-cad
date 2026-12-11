@@ -64,6 +64,11 @@ class VerifyCliTest(unittest.TestCase):
         self.assertFalse((SCRATCH_ROOT / f"run-{run_id}").exists())
         self.assertFalse((EVIDENCE_ROOT / run_id).exists())
 
+    def test_rejects_traversal_run_id(self) -> None:
+        res = _run("cleanup", "--run-id", "../outside")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("invalid --run-id", res.stderr)
+
     def test_drive_and_cleanup_preserve_evidence(self) -> None:
         run_id = f"test-{uuid.uuid4().hex[:8]}"
         evidence_dir = EVIDENCE_ROOT / run_id

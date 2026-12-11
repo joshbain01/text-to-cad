@@ -119,7 +119,10 @@ class FormalReplayTest(unittest.TestCase):
         self.assertEqual(opens, 1, f"SingleFlightReopen violated in real Proxy: opened {opens} sessions")
 
     def test_replay_supervisor_spawning_stop_kills_in_flight_child(self) -> None:
-        """Replay EngineSupervisor bug trace: StartLaunch(k1) -> StopSupervisor -> FinishLaunch(k1)."""
+        """Replay EngineSupervisor bug trace: StartLaunch(k1) -> StopSupervisor -> FinishLaunch(k1) via real _launch()."""
+        from unittest.mock import patch
+        from cad_server.engine.supervisor import Process
+
         svc = Service(
             name="worker",
             command=("{python}", "-m", "fake"),
@@ -130,11 +133,24 @@ class FormalReplayTest(unittest.TestCase):
         )
         sup = Supervisor(cap=2, services=(svc,))
         in_flight = _SpawnFakePopen()
-        with sup.lock:
-            sup.spawning.add(in_flight)
-        sup.stop()
+        stop_called = threading.Event()
+
+        def fake_start(service, key, label, environment, cwd, **kwargs):
+            spawned_cb = kwargs["spawned"]
+            # Simulate Supervisor.stop() completing BEFORE Process.start calls spawned(popen)
+            stop_called.wait(timeout=3.0)
+            spawned_cb(in_flight)
+            return None
+
+        with patch.object(Process, "start", side_effect=fake_start):
+            t = threading.Thread(target=lambda: sup._launch(svc, "k1", "k1", {}, None, False))
+            t.start()
+            sup.stop()
+            stop_called.set()
+            t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
         self.assertTrue(sup.stopped)
-        self.assertTrue(in_flight.killed, "NoOrphanAfterStop violated: Supervisor.stop() did not kill spawning child")
+        self.assertTrue(in_flight.killed, "NoOrphanAfterStop violated: _launch().spawned() did not kill post-stop child")
         self.assertEqual(in_flight.poll(), -9)
 
 

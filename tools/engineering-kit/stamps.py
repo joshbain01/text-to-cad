@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 
 
@@ -36,22 +37,34 @@ def _load_db(root: str | Path) -> tuple[Path, dict[str, dict[str, object]]]:
 
 
 def write_stamp(root: str | Path, target: str, inputs: list[str]) -> dict[str, object]:
-    """Record target's SHA-256 and each existing input's SHA-256 atomically."""
+    """Record target's SHA-256 and each input file's SHA-256 atomically."""
     root_p = Path(root)
     db_p, db = _load_db(root_p)
     db_p.parent.mkdir(parents=True, exist_ok=True)
+    input_hashes: dict[str, str] = {}
+    for inp in inputs:
+        inp_p = root_p / inp
+        if not inp_p.is_file():
+            raise FileNotFoundError(f"stamp input is missing or not a file: {inp}")
+        input_hashes[inp] = sha256_file(inp_p)
     entry = {
         "self": sha256_file(root_p / target),
-        "inputs": {
-            inp: sha256_file(root_p / inp)
-            for inp in inputs
-            if (root_p / inp).exists()
-        },
+        "inputs": input_hashes,
     }
     db[target] = entry
-    tmp = db_p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(db, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, db_p)
+    fd, tmp_name = tempfile.mkstemp(prefix=".content.", suffix=".tmp", dir=str(db_p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(db, indent=2, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, db_p)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return entry
 
 
@@ -59,7 +72,7 @@ def stale_inputs(root: str | Path, target: str, inputs: list[str]) -> list[str]:
     """Return inputs whose content changed since target was stamped ([] = fresh)."""
     root_p = Path(root)
     target_p = root_p / target
-    if not target_p.exists():
+    if not target_p.is_file():
         return ["<target missing>"]
     _, db = _load_db(root_p)
     stamp = db.get(target)
@@ -67,10 +80,11 @@ def stale_inputs(root: str | Path, target: str, inputs: list[str]) -> list[str]:
         recorded = stamp.get("inputs", {})
         if not isinstance(recorded, dict):
             return ["<corrupt stamp>"]
+        all_inputs = sorted(set(inputs) | set(recorded.keys()))
         return [
             inp
-            for inp in inputs
-            if not (root_p / inp).exists() or recorded.get(inp) != sha256_file(root_p / inp)
+            for inp in all_inputs
+            if not (root_p / inp).is_file() or recorded.get(inp) != sha256_file(root_p / inp)
         ]
     return ["<unstamped or target modified>"]
 

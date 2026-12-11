@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -96,6 +98,13 @@ class EngineeringKitTests(unittest.TestCase):
             failed = {c.name for c in bad_rep.checks if not c.ok}
             self.assertIn("watertight_manifold", failed)
 
+            # Degenerate stray triangle must not pollute extents or Euler genus
+            with_degen = Path(tmp) / "degen.stl"
+            stray = ((999.0, 999.0, 999.0), (999.0, 999.0, 999.0), (0.0, 0.0, 0.0))
+            _write_binary_stl(with_degen, _box_tris(0.0, 0.0, 0.0, 50.0, 50.0, 25.0) + [stray])
+            degen_rep = mc.check_mesh(with_degen, expected_extents=(50.0, 50.0, 25.0), expected_genus=0)
+            self.assertTrue(degen_rep.ok, degen_rep.to_dict())
+
     def test_meshcheck_detects_z_slice_hole_diameter(self) -> None:
         mc = _load("meshcheck")
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,6 +134,8 @@ class EngineeringKitTests(unittest.TestCase):
             src.write_text('{"width": 51}\n', encoding="utf-8")
             os.utime(src, (st.st_atime, st.st_mtime))
             self.assertEqual(stamps.stale_inputs(root, "plate.out", ["spec.json"]), ["spec.json"])
+            # Omitting recorded input from caller list must still flag staleness
+            self.assertEqual(stamps.stale_inputs(root, "plate.out", []), ["spec.json"])
 
     def test_decisions_ledger_enforces_evidence_on_changed_files(self) -> None:
         decisions = _load("decisions")
@@ -138,6 +149,19 @@ class EngineeringKitTests(unittest.TestCase):
             probs, rows = decisions.check_decisions(root, cfg_empty)
             self.assertEqual(len(rows), 1)
             self.assertTrue(any("P1.width" in p for p in probs))
+
+            # Rejected / proposed entry or non-list refs cannot cover a change
+            cfg_rejected = {
+                "source": "bom.json",
+                "baseline_file": "base.json",
+                "decisions": [
+                    {"id": "D-000", "kind": "design_change", "status": "rejected", "refs": ["P1"], "fields": ["width"], "evidence": "ev"},
+                    {"id": "D-SUB", "status": "approved", "refs": "P10", "fields": ["width"], "evidence": "ev"},
+                ],
+            }
+            probs_rej, _ = decisions.check_decisions(root, cfg_rejected)
+            self.assertTrue(any("no approved decision" in p for p in probs_rej))
+            self.assertTrue(any("must be lists" in p for p in probs_rej))
 
             # Entry without evidence fails
             cfg_no_ev = {
@@ -176,7 +200,7 @@ class EngineeringKitTests(unittest.TestCase):
             (root / "design.out").write_text("d1\n", encoding="utf-8")
             (root / "release.out").write_text("r1\n", encoding="utf-8")
             stamps.write_stamp(root, "design.out", ["a.txt"])
-            stamps.write_stamp(root, "release.out", ["b.txt"])
+            stamps.write_stamp(root, "release.out", ["b.txt", "design.out"])
             stages = [
                 {"id": "design", "target": "design.out", "inputs": ["a.txt"], "depends": [], "checks": ["mesh"]},
                 {"id": "release", "target": "release.out", "inputs": ["b.txt"], "depends": ["design"], "checks": ["pack"]},
@@ -184,12 +208,44 @@ class EngineeringKitTests(unittest.TestCase):
             ok_res = gate.evaluate_dag(root, stages, check_results={"mesh": True, "pack": True})
             self.assertTrue(ok_res["ok"])
 
+            # Rebuilding and re-stamping upstream design.out WITHOUT re-stamping release.out must still block release (DesignGate.tla)
+            (root / "design.out").write_text("d2\n", encoding="utf-8")
+            stamps.write_stamp(root, "design.out", ["a.txt"])
+            rebuilt_res = gate.evaluate_dag(root, stages, check_results={"mesh": True, "pack": True})
+            self.assertFalse(rebuilt_res["ok"])
+            self.assertIn("design.out", rebuilt_res["stages"]["release"]["stale"])
+
             # Mutate upstream input only — release must be blocked transitively
             (root / "a.txt").write_text("v2\n", encoding="utf-8")
             stale_res = gate.evaluate_dag(root, stages, check_results={"mesh": True, "pack": True})
             self.assertFalse(stale_res["ok"])
             self.assertFalse(stale_res["stages"]["release"]["ok"])
             self.assertEqual(stale_res["stages"]["release"]["blocked_by"], ["design"])
+
+            # Duplicate stage IDs fail loudly
+            with self.assertRaises(ValueError):
+                gate.evaluate_dag(root, [stages[0], stages[0]], check_results={"mesh": True})
+
+            # Static check_results in gate.json must NOT override real commands (High #2)
+            cfg_path = root / "gate.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "stages": [{"id": "design", "target": "design.out", "inputs": ["a.txt"], "depends": [], "checks": ["mesh"]}],
+                    "commands": {"mesh": [sys.executable, "-c", "raise SystemExit(1)"]},
+                    "check_results": {"mesh": True},
+                }),
+                encoding="utf-8",
+            )
+            (root / "a.txt").write_text("v1\n", encoding="utf-8")
+            stamps.write_stamp(root, "design.out", ["a.txt"])
+            proc = subprocess.run(
+                [sys.executable, str(KIT_DIR / "gate.py"), "--root", str(root), "--file", str(cfg_path), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("cannot override command", proc.stderr)
 
             # Waiver rationale enforcement
             self.assertTrue(gate.validate_waivers([{"id": "W1", "rule": "wall", "items": ["x"], "reason": "too short"}]))
@@ -225,6 +281,15 @@ class EngineeringKitTests(unittest.TestCase):
             self.assertEqual(sm.verify_state_md(p, md), [])
             p.write_text(md + "\nhand edit\n", encoding="utf-8")
             self.assertTrue(sm.verify_state_md(p, md))
+
+        # Cycle in dependencies must not hit RecursionError during blocker rendering
+        cyc = [
+            {"id": "a", "phase": 1, "claimed": "verified", "depends": ["b"], "checks": []},
+            {"id": "b", "phase": 1, "claimed": "verified", "depends": ["a"], "checks": []},
+        ]
+        cyc_res = sm.compute_effective_states(cyc, {})
+        cyc_md = sm.render_state_md("Cycle", cyc, cyc_res)
+        self.assertIn("Blocking chains", cyc_md)
 
     def test_fitcheck_pass_and_collision_negative_case(self) -> None:
         fc = _load("fitcheck")
@@ -265,6 +330,17 @@ class EngineeringKitTests(unittest.TestCase):
         failed = {c["name"] for c in bad_rep["checks"] if not c["ok"]}
         self.assertIn("standoff_and_screw_keepout", failed)
         self.assertIn("z_lid_clearance", failed)
+
+        # Bottom-side component exceeding under-board clearance fails z_floor_clearance; NaN fails loudly
+        bottom_bad = {
+            **good_board,
+            "components": [*good_board["components"], {"ref": "B1", "bbox": [20.0, 15.0, 24.0, 19.0], "height": 5.5, "side": "bottom"}],
+        }
+        bot_rep = fc.check_fit(bottom_bad, enclosure)
+        self.assertFalse(bot_rep["ok"])
+        self.assertIn("z_floor_clearance", {c["name"] for c in bot_rep["checks"] if not c["ok"]})
+        with self.assertRaises(ValueError):
+            fc.check_fit({**good_board, "thickness": float("nan")}, enclosure)
 
 
 if __name__ == "__main__":
