@@ -9,8 +9,17 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 "$PYTHON_BIN" "$DIR/check.py"
 
-if command -v java >/dev/null 2>&1 && [[ -f "${TLA2TOOLS_JAR:-$DIR/.cache/tla2tools.jar}" ]]; then
-    JAR="${TLA2TOOLS_JAR:-$DIR/.cache/tla2tools.jar}"
+JAR="${TLA2TOOLS_JAR:-}"
+if [[ -z "$JAR" ]]; then
+    for cand in "$DIR/.cache/tla2tools.jar" "$HOME/.local/share/tla/tla2tools.jar"; do
+        if [[ -f "$cand" ]]; then
+            JAR="$cand"
+            break
+        fi
+    done
+fi
+
+if command -v java >/dev/null 2>&1 && [[ -n "$JAR" && -f "$JAR" ]]; then
     for name in EngineSupervisor McpSessions DesignGate; do
         echo "==> TLC bug proof: ${name}.cfg (expecting invariant violation)"
         if java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -cleanup -config "$DIR/${name}.cfg" "$DIR/${name}.tla" >/dev/null 2>&1; then
