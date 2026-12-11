@@ -18,7 +18,9 @@ before a change. Keep it that short. Detail belongs in the document a row below 
 | `apps/mcp/` | The CAD app the Codex app shows as tabs |
 | `apps/docs/`, `apps/api/` | The site, texttocad.dev (the homepage, and the documentation under `/docs`: a page per skill, the references generated from the code, and `docs/`'s install and migration guides shown as they are), and `api.texttocad.dev` (the version feed, analytics, a failed install's one report and the feedback people send from the viewer and the CAD app) |
 | `models/` | Sample models, built by hand; no test reads them |
-| `scripts/` | Durable repo commands, by purpose: `test/`, `bundle/`, `release/`, `install/`, `bench/` |
+| `scripts/` | Durable repo commands, by purpose: `test/`, `bundle/`, `release/`, `install/`, `bench/`, `verify/` |
+| `formal/` | TLA+ models, BFS checker, and statecharts (`.claude/skills/engine-formal/SKILL.md`) |
+| `tools/` | Stdlib engineering kit (`engineering-kit/`) and remote MCP auth proxy (`remote-mcp/`); see [cad-plugin comparison](docs/comparison-cad-plugin.md) |
 | `tests/` | Every test suite, grouped by what it tests; `tests/python/global/` holds the policy tests |
 | `.claude-plugin/` and the other `.*-plugin/` folders, `codex.mcp.json`, `gemini-extension.json` | Plugin manifests: the repository root is the plugin |
 | `VERSION` | The one release version; everything else is stamped from it |
@@ -71,37 +73,23 @@ Read the one document for what you are changing, then the link it gives you. Not
 
 **Code**
 
-- No superficial wrappers (law 28): add a helper or a command only where something is missing without
-  it. What a tool already does is used as the tool's own.
-- cad names agent apps, skills and the plugin in one place, `cad_server/plugin/`, reached only by
-  `cad plugin`; nothing else in cad names them or imports it, and cad carries no skill.
-  `scripts/install/install.py` knows no app.
-- Markdown inside `packages/cad` refers to nothing outside that package (law 13).
-- `packages/core` has no React; apps never import each other, and shared packages never import apps.
-- The Python floor is `requires-python` in `packages/cad/pyproject.toml` and nowhere else.
-- Where a law or a guide does not fit what you are adding, do not force it: say which and why in the
-  change, and amend it there.
+- No superficial wrappers (law 28): add a helper or command only where something is missing without it.
+- Policy tests in `tests/python/global/` hold package boundaries, app/plugin isolation, Python floor,
+  markdown isolation (law 13), comment hygiene, and tree limits; amend a law in the same change when departing from it.
 
 **Tests**
 
-- Every test runs in CI; one that no job runs is wired in or deleted. No manual-only gates.
-- A test makes its own fixtures in a temporary folder with its own server. It never reads `models/`.
-- Test a contract once, at the cheapest level that exercises the real path. Await the condition,
-  never a fixed sleep. A flaky test is fixed or deleted, never retried.
-- Benchmarks under `scripts/bench/` are run by hand, and their output is never committed.
+- Every test runs via a wired runner (`test_ci_workspace_selection.py`); no manual-only gates.
+- Tests build fixtures in temp dirs with isolated servers and never read `models/` (`test_tests_are_self_contained.py`).
+- Test a contract once at the cheapest real level. Await conditions, never fixed sleeps (`test_prose_audit.py`). Fix or delete flaky tests.
+- Benchmarks under `scripts/bench/` are run by hand; never commit their output.
 
 **The tree**
 
-- Git holds source only: no CAD or mesh files, no built runtime (`_runtime/` is built by
-  `scripts/bundle/bundle.sh`), no symlinks, no Git LFS, no file over 5 MiB
-  ([why, and what holds each](CONTRIBUTING.md#git-hygiene)).
-- Installs work from `main`: every manifest and MCP config stays at the repository root, and nothing
-  on `main` points an installer at another branch
-  ([the install branches](docs/contributing/releases.md#the-install-branches)).
-- `scripts/` is for durable commands; one-off helpers go in `tmp/`.
-- The README and the docs site's homepage share their structure and copy: change them together. The
-  site shows `docs/install.md` and the migration guides as they are and never keeps a copy.
-- Keep documents current in the change that makes them stale, and keep them short.
+- Source only: no CAD/mesh assets, `_runtime/`, symlinks, Git LFS, or files over 5 MiB (`test_no_cad_assets_tracked.py`, `test_prose_audit.py`, [git hygiene](CONTRIBUTING.md#git-hygiene)).
+- Installs work from `main`: keep manifests and MCP configs at repo root pointing at `main` ([install branches](docs/contributing/releases.md#the-install-branches)).
+- `scripts/` holds durable commands; one-off helpers go in `tmp/`.
+- README and docs homepage share copy; keep docs short and current in the change that touches them.
 
 ## Working here
 

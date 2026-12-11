@@ -1,0 +1,166 @@
+%% === EngineSupervisor (Fixed=TRUE, 44 states) ===
+stateDiagram-v2
+    s1: "1 leased"
+    s2: "1 leased, 1 warm idle"
+    s3: "At worker cap (2 leased)"
+    s4: "Busy and launching"
+    s5: "Empty supervisor"
+    s6: "Launching worker"
+    s7: "Stopped cleanly"
+    s8: "Stopping (spawn in flight)"
+    s9: "Warm idle workers"
+    [*] --> s5
+    s1 --> s9: release worker
+    s1 --> s4: start worker launch
+    s1 --> s7: stop supervisor
+    s2 --> s1: evict idle worker
+    s2 --> s9: release worker
+    s2 --> s3: reuse idle worker
+    s2 --> s7: stop supervisor
+    s3 --> s2: release worker
+    s3 --> s7: stop supervisor
+    s4 --> s6: release worker
+    s4 --> s8: stop supervisor
+    s4 --> s3: worker finishes startup
+    s5 --> s6: start worker launch
+    s5 --> s7: stop supervisor
+    s6 --> s4: reuse idle worker
+    s6 --> s8: stop supervisor
+    s6 --> s1: worker finishes startup
+    s6 --> s2: worker finishes startup
+    s6 --> s4: worker finishes startup
+    s8 --> s7: worker finishes startup
+    s9 --> s5: evict idle worker
+    s9 --> s1: reuse idle worker
+    s9 --> s2: reuse idle worker
+    s9 --> s6: start worker launch
+    s9 --> s7: stop supervisor
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px
+
+%% === EngineSupervisor (Fixed=FALSE bug proof, 56 states) ===
+stateDiagram-v2
+    s1: "1 leased"
+    s2: "1 leased, 1 warm idle"
+    s3: "At worker cap (2 leased)"
+    s4: "Busy and launching"
+    s5: "Empty supervisor"
+    s6: "Launching worker"
+    s7: "Stopped cleanly"
+    s8: "Stopped with leaked child"
+    s9: "Stopping (spawn in flight)"
+    s10: "Warm idle workers"
+    [*] --> s5
+    s1 --> s10: release worker
+    s1 --> s4: start worker launch
+    s1 --> s7: stop supervisor
+    s2 --> s1: evict idle worker
+    s2 --> s10: release worker
+    s2 --> s3: reuse idle worker
+    s2 --> s7: stop supervisor
+    s3 --> s2: release worker
+    s3 --> s7: stop supervisor
+    s4 --> s6: release worker
+    s4 --> s9: stop supervisor
+    s4 --> s3: worker finishes startup
+    s5 --> s6: start worker launch
+    s5 --> s7: stop supervisor
+    s6 --> s4: reuse idle worker
+    s6 --> s9: stop supervisor
+    s6 --> s1: worker finishes startup
+    s6 --> s2: worker finishes startup
+    s6 --> s4: worker finishes startup
+    s9 --> s8: worker finishes startup
+    s10 --> s5: evict idle worker
+    s10 --> s1: reuse idle worker
+    s10 --> s2: reuse idle worker
+    s10 --> s6: start worker launch
+    s10 --> s7: stop supervisor
+    class s8 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px
+
+%% === McpSessions (Fixed=TRUE, 17 states) ===
+stateDiagram-v2
+    s1: "One reopening, peer waiting"
+    s2: "Recovered on one new session"
+    s3: "Reopening server session"
+    s4: "Stale 404 observed"
+    s5: "Stale session cached"
+    [*] --> s5
+    s1 --> s5: new session opened
+    s3 --> s1: enter single-flight reopen
+    s3 --> s4: new session opened
+    s3 --> s5: new session opened
+    s4 --> s2: enter single-flight reopen
+    s4 --> s3: enter single-flight reopen
+    s5 --> s4: request hits 404
+    s5 --> s2: use fresh session
+    s5 --> s4: wake waiting caller
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px
+
+%% === McpSessions (Fixed=FALSE bug proof, 17 states) ===
+stateDiagram-v2
+    s1: "Both workers opening"
+    s2: "Duplicate session leaked"
+    s3: "Recovered on one new session"
+    s4: "Reopening server session"
+    s5: "Stale 404 observed"
+    s6: "Stale session cached"
+    [*] --> s6
+    s1 --> s4: new session opened
+    s4 --> s1: enter single-flight reopen
+    s4 --> s2: new session opened
+    s4 --> s5: new session opened
+    s4 --> s6: new session opened
+    s5 --> s3: enter single-flight reopen
+    s5 --> s4: enter single-flight reopen
+    s6 --> s5: request hits 404
+    s6 --> s3: use fresh session
+    class s2 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px
+
+%% === DesignGate (Fixed=TRUE, 11 states) ===
+stateDiagram-v2
+    s1: "CAD built current"
+    s2: "CAD stale after spec edit"
+    s3: "Initial spec"
+    s4: "Released cleanly"
+    s5: "Spec edited"
+    s6: "Verified current"
+    s7: "Verified stale build"
+    [*] --> s3
+    s1 --> s2: edit spec
+    s1 --> s6: run verify stage
+    s2 --> s1: run CAD stage
+    s2 --> s7: run verify stage
+    s3 --> s5: edit spec
+    s3 --> s1: run CAD stage
+    s5 --> s1: run CAD stage
+    s6 --> s4: approve release
+    s6 --> s7: edit spec
+    s7 --> s6: run verify stage
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px
+
+%% === DesignGate (Fixed=FALSE bug proof, 13 states) ===
+stateDiagram-v2
+    s1: "CAD built current"
+    s2: "CAD stale after spec edit"
+    s3: "Initial spec"
+    s4: "Released cleanly"
+    s5: "Released on stale build"
+    s6: "Spec edited"
+    s7: "Verified current"
+    s8: "Verified stale build"
+    [*] --> s3
+    s1 --> s2: edit spec
+    s1 --> s7: run verify stage
+    s2 --> s1: run CAD stage
+    s2 --> s8: run verify stage
+    s3 --> s6: edit spec
+    s3 --> s1: run CAD stage
+    s6 --> s1: run CAD stage
+    s7 --> s4: approve release
+    s7 --> s8: edit spec
+    s8 --> s5: approve release
+    s8 --> s7: run verify stage
+    class s5 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px

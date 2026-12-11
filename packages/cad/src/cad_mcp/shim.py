@@ -313,6 +313,7 @@ class Proxy:
         self.initialized = False  # whether the host said notifications/initialized
         self.app = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
+        self._reopening = None
         self.tell = None  # what sends the host a notification (``protocol.Connection.notify``), once serving
         self.offered = False  # whether the tools the server offers were logged (once: ``_declared``'s pair)
         self.unlisted = set()  # the list-changed notifications owed once the start is done
@@ -348,18 +349,30 @@ class Proxy:
 
     def _reopen(self, stale):
         """A new server session for the host's, once per ended one however many requests find it ended."""
-        with self.lock:
-            if self.initialize is None:
-                raise RpcError(UNAVAILABLE, "The engine session ended before this server was initialized.")
-            current = (self.session, self.protocol) if self.session else None
-            if current is not None and current != stale:
-                return current  # another request opened it already
-            params, initialized = self.initialize, self.initialized
-        LOG.info("opening a session on the %s server", client.COMMAND)
-        _result, session = self._open("cadgen-reopen", params)
-        if initialized:
-            self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}, session)
-        return session
+        while True:
+            with self.lock:
+                if self.initialize is None:
+                    raise RpcError(UNAVAILABLE, "The engine session ended before this server was initialized.")
+                current = (self.session, self.protocol) if self.session else None
+                if current is not None and current != stale:
+                    return current
+                in_flight = self._reopening
+                if in_flight is None:
+                    in_flight = threading.Event()
+                    self._reopening = in_flight
+                    params, initialized = self.initialize, self.initialized
+                    break
+            in_flight.wait()
+        try:
+            LOG.info("opening a session on the %s server", client.COMMAND)
+            _result, session = self._open("cadgen-reopen", params)
+            if initialized:
+                self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}, session)
+            return session
+        finally:
+            with self.lock:
+                self._reopening = None
+            in_flight.set()
 
     @staticmethod
     def _answer(status, data):
@@ -429,19 +442,28 @@ class Proxy:
             result = self._post({"jsonrpc": "2.0", "id": context.request_id, "method": method, "params": params})
         except ConnectionError as error:
             return self._local(method, str(error))
-        if method == "tools/list" and not self.offered:
-            self.offered = True
-            names = [tool.get("name") for tool in result.get("tools", []) if isinstance(tool, dict)]
-            LOG.info("the server offers this app %s", ", ".join(map(str, names)) if names else "no tools")
         if method == "tools/list":
-            self.app_only = {tool.get("name") for tool in result.get("tools", [])
-                             if isinstance(tool, dict) and "model" not in _visibility(tool)}
-        if method == "tools/call" and not self.attended and params.get("name") not in self.app_only:
-            # Once a session, for hosts that pass a tool's result to the agent and not the instructions.
-            self.attended = True
-            line = older(self.release)
-            if line is not None and isinstance(result.get("content"), list):
-                result["content"].append({"type": "text", "text": line})
+            tools = [tool for tool in result.get("tools", []) if isinstance(tool, dict)]
+            app_only = {tool.get("name") for tool in tools if "model" not in _visibility(tool)}
+            with self.lock:
+                first_offer = not self.offered
+                self.offered = True
+                self.app_only = app_only
+            if first_offer:
+                names = [tool.get("name") for tool in tools]
+                LOG.info("the server offers this app %s", ", ".join(map(str, names)) if names else "no tools")
+        if method == "tools/call":
+            attend = False
+            release = None
+            with self.lock:
+                if not self.attended and params.get("name") not in self.app_only:
+                    self.attended = True
+                    attend = True
+                    release = self.release
+            if attend:
+                line = older(release)
+                if line is not None and isinstance(result.get("content"), list):
+                    result["content"].append({"type": "text", "text": line})
         # A text host's cad_show: the page the server names is opened here, never by the server, and the
         # server told whether it opened before the host is answered.
         return deliver(result, self.opener, self._tell) if method == "tools/call" else result

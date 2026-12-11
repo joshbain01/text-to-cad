@@ -645,7 +645,6 @@ class Daemon:
                                      pressed=self.pressure.under, on_progress=self.progressed,
                                      on_event={"saved": lambda process, header, payload:
                                                self.models.cache.saved(process, header, payload)})
-        self.workers_lock = threading.Lock()  # each worker's ``held``
         self.born = time.time()
         # What the startup identity migration did (``identity.migrate``), which ``status`` says when it
         # did anything: a started engine's stderr is no one's.
@@ -1714,6 +1713,8 @@ class Daemon:
                 self._counted(request, told, began)
         elif op == "serve":
             server = self.serve(request)
+            from cad.engine.serve import NotHeld
+
             named = str(request["path"])
             try:
                 if not is_id(named):
@@ -1721,14 +1722,13 @@ class Daemon:
                 elif self.models.held(named) is not None:
                     server, ident = self.models.serve(named)
                 else:
-                    found, _payload = self.document(named)  # a file this engine knows by its id, or refused
+                    found, _payload = self.document(named)
                     ident = server.add(Path(found["path"]))
-            except Exception as error:  # noqa: BLE001
-                from cad.engine.serve import NotHeld
-
-                # A document id the engine does not hold is a refusal: its state and the command
-                # that builds it again travel with it, and the caller raises it as its type.
-                send(refused(error) if isinstance(error, NotHeld) else {"failed": f"cannot serve {named}: {error}"})
+            except NotHeld as error:
+                send(refused(error))
+                return
+            except Exception as error:  # noqa: BLE001 - serve boundary returns structured failure reply
+                send({"failed": f"cannot serve {named}: {error}"})
                 return
             app = getattr(server.http, "app", None)
             token = app.token if app is not None else ""
@@ -1950,7 +1950,9 @@ class Daemon:
         (``auto_update.report``). Never on a server that stops; never fails the server."""
         if self.draining or self.stopping.is_set():
             return
-        told = lambda line: print(f"cad: {line}", file=sys.stderr, flush=True)  # noqa: E731
+
+        def told(line: str) -> None:
+            print(f"cad: {line}", file=sys.stderr, flush=True)
         try:
             from cad_server._internal import auto_update, base, releases
 
@@ -2003,7 +2005,9 @@ class Daemon:
         from cad_server.cli import setup
 
         updates.refresh()
-        told = lambda line: print(f"cad: {line}", file=sys.stderr, flush=True)  # noqa: E731
+
+        def told(line: str) -> None:
+            print(f"cad: {line}", file=sys.stderr, flush=True)
         # BRIDGE-ONLY: the bridge's moment, by what is in flight and the last command (``worked``).
         quiet = not self.working() and (self.worked == self.began
                                         or time.monotonic() - self.worked >= setup.QUIET_SECONDS)
@@ -2063,15 +2067,14 @@ class Daemon:
     def shutdown(self) -> None:
         from cad_server.engine import registry
 
-        self.checks.halt()  # every check answered that the engine stopped, its checks process killed
+        self.checks.halt()
         if self.checks.store.deleted in registry.FORGOTTEN:
             registry.FORGOTTEN.remove(self.checks.store.deleted)
-        # The documents built or read in the last idle window, saved first, best effort (``cache``).
         self.models.cache.final()
-        _halt()  # a making of the base under way: its uv goes with the engine
-        self.supervisor.stop()  # its workers, the standby and the render processes
-        display.stop()  # the Xvfb it started for their stills, if it did
-        for listener in self.listeners:  # the ports it serves pages on beside its own (``_take_port``)
+        _halt()
+        self.supervisor.stop()
+        display.stop()
+        for listener in self.listeners:
             try:
                 listener.shutdown()
                 listener.server_close()
@@ -2160,12 +2163,19 @@ def _watched(reader: Any, connection: socket.socket | None = None) -> threading.
     try:
         if connection is not None:
             own: Any = connection.dup()
-            read = lambda: own.recv(1)  # noqa: E731
+
+            def read() -> bytes:
+                return own.recv(1)
+
             close = own.close
         else:
             fd = os.dup(reader.fileno())
-            read = lambda: os.read(fd, 1)  # noqa: E731
-            close = lambda: os.close(fd)  # noqa: E731
+
+            def read() -> bytes:
+                return os.read(fd, 1)
+
+            def close() -> None:
+                os.close(fd)
     except (OSError, AttributeError, ValueError):
         return gone  # no descriptor to watch: never said gone
 
@@ -2516,7 +2526,7 @@ def main(argv: list[str] | None = None, *, port: int | None = None, foreground: 
 
     try:
         daemon.identity = migrate(daemon.models.registry())
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:  # noqa: BLE001 - identity migration never blocks engine startup
         daemon.identity = {"filled": 0, "moved": 0, "skipped": [f"the pass failed: {type(error).__name__}: {error}"]}
         print(f"cad: identity migration failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     daemon.stand()

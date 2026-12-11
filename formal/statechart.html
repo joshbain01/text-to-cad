@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>text-to-cad Formal Statecharts</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1120px; color: #0f172a; background: #f8fafc; }
+    .card { background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 1.25rem 1.5rem; margin-bottom: 1.5rem; }
+    .meta { color: #475569; font-size: 0.92rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; }
+    pre.mermaid { background: #f1f5f9; border-radius: 8px; padding: 0.75rem; overflow-x: auto; font-size: 0.82rem; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>text-to-cad Formal Verification Statecharts</h1>
+  <p>Generated deterministically by <code>python3 formal/check.py --write-charts</code>. Every broken model proves its invariant fails on a minimal trace; every fixed model exhaustively passes with zero violations and zero deadlocks.</p>
+  <section class="card">
+  <h2>Engine Supervisor Process Lifecycle (<code>EngineSupervisor</code>)</h2>
+  <p class="meta">Code: <code>packages/cad/src/cad_server/engine/supervisor.py</code>
+     &middot; Fixed states: <strong>44</strong> (0 violations, 0 deadlocks)
+     &middot; Bug invariant caught: <strong>NoOrphanAfterStop</strong></p>
+  <div class="grid">
+    <div><h3>Fixed Model (Verified)</h3><pre class="mermaid">stateDiagram-v2
+    s1: &quot;1 leased&quot;
+    s2: &quot;1 leased, 1 warm idle&quot;
+    s3: &quot;At worker cap (2 leased)&quot;
+    s4: &quot;Busy and launching&quot;
+    s5: &quot;Empty supervisor&quot;
+    s6: &quot;Launching worker&quot;
+    s7: &quot;Stopped cleanly&quot;
+    s8: &quot;Stopping (spawn in flight)&quot;
+    s9: &quot;Warm idle workers&quot;
+    [*] --&gt; s5
+    s1 --&gt; s9: release worker
+    s1 --&gt; s4: start worker launch
+    s1 --&gt; s7: stop supervisor
+    s2 --&gt; s1: evict idle worker
+    s2 --&gt; s9: release worker
+    s2 --&gt; s3: reuse idle worker
+    s2 --&gt; s7: stop supervisor
+    s3 --&gt; s2: release worker
+    s3 --&gt; s7: stop supervisor
+    s4 --&gt; s6: release worker
+    s4 --&gt; s8: stop supervisor
+    s4 --&gt; s3: worker finishes startup
+    s5 --&gt; s6: start worker launch
+    s5 --&gt; s7: stop supervisor
+    s6 --&gt; s4: reuse idle worker
+    s6 --&gt; s8: stop supervisor
+    s6 --&gt; s1: worker finishes startup
+    s6 --&gt; s2: worker finishes startup
+    s6 --&gt; s4: worker finishes startup
+    s8 --&gt; s7: worker finishes startup
+    s9 --&gt; s5: evict idle worker
+    s9 --&gt; s1: reuse idle worker
+    s9 --&gt; s2: reuse idle worker
+    s9 --&gt; s6: start worker launch
+    s9 --&gt; s7: stop supervisor
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+    <div><h3>Broken Variant (Shortest Counterexample)</h3><ol><li><code>Init</code> &rarr; Empty supervisor</li><li><code>StartLaunch(k1)</code> &rarr; Launching worker</li><li><code>StopSupervisor</code> &rarr; Stopping (spawn in flight)</li><li><code>FinishLaunch(k1)</code> &rarr; Stopped with leaked child</li></ol><pre class="mermaid">stateDiagram-v2
+    s1: &quot;1 leased&quot;
+    s2: &quot;1 leased, 1 warm idle&quot;
+    s3: &quot;At worker cap (2 leased)&quot;
+    s4: &quot;Busy and launching&quot;
+    s5: &quot;Empty supervisor&quot;
+    s6: &quot;Launching worker&quot;
+    s7: &quot;Stopped cleanly&quot;
+    s8: &quot;Stopped with leaked child&quot;
+    s9: &quot;Stopping (spawn in flight)&quot;
+    s10: &quot;Warm idle workers&quot;
+    [*] --&gt; s5
+    s1 --&gt; s10: release worker
+    s1 --&gt; s4: start worker launch
+    s1 --&gt; s7: stop supervisor
+    s2 --&gt; s1: evict idle worker
+    s2 --&gt; s10: release worker
+    s2 --&gt; s3: reuse idle worker
+    s2 --&gt; s7: stop supervisor
+    s3 --&gt; s2: release worker
+    s3 --&gt; s7: stop supervisor
+    s4 --&gt; s6: release worker
+    s4 --&gt; s9: stop supervisor
+    s4 --&gt; s3: worker finishes startup
+    s5 --&gt; s6: start worker launch
+    s5 --&gt; s7: stop supervisor
+    s6 --&gt; s4: reuse idle worker
+    s6 --&gt; s9: stop supervisor
+    s6 --&gt; s1: worker finishes startup
+    s6 --&gt; s2: worker finishes startup
+    s6 --&gt; s4: worker finishes startup
+    s9 --&gt; s8: worker finishes startup
+    s10 --&gt; s5: evict idle worker
+    s10 --&gt; s1: reuse idle worker
+    s10 --&gt; s2: reuse idle worker
+    s10 --&gt; s6: start worker launch
+    s10 --&gt; s7: stop supervisor
+    class s8 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+  </div>
+</section><section class="card">
+  <h2>MCP Proxy Single-Flight Session Reopen (<code>McpSessions</code>)</h2>
+  <p class="meta">Code: <code>packages/cad/src/cad_mcp/shim.py</code>, <code>packages/cad/src/cad_server/mcp/http.py</code>
+     &middot; Fixed states: <strong>17</strong> (0 violations, 0 deadlocks)
+     &middot; Bug invariant caught: <strong>SingleFlightReopen</strong></p>
+  <div class="grid">
+    <div><h3>Fixed Model (Verified)</h3><pre class="mermaid">stateDiagram-v2
+    s1: &quot;One reopening, peer waiting&quot;
+    s2: &quot;Recovered on one new session&quot;
+    s3: &quot;Reopening server session&quot;
+    s4: &quot;Stale 404 observed&quot;
+    s5: &quot;Stale session cached&quot;
+    [*] --&gt; s5
+    s1 --&gt; s5: new session opened
+    s3 --&gt; s1: enter single-flight reopen
+    s3 --&gt; s4: new session opened
+    s3 --&gt; s5: new session opened
+    s4 --&gt; s2: enter single-flight reopen
+    s4 --&gt; s3: enter single-flight reopen
+    s5 --&gt; s4: request hits 404
+    s5 --&gt; s2: use fresh session
+    s5 --&gt; s4: wake waiting caller
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+    <div><h3>Broken Variant (Shortest Counterexample)</h3><ol><li><code>Init</code> &rarr; Stale session cached</li><li><code>HitStale404(w1)</code> &rarr; Stale 404 observed</li><li><code>BeginReopen(w1)</code> &rarr; Reopening server session</li><li><code>HitStale404(w2)</code> &rarr; Reopening server session</li><li><code>BeginReopen(w2)</code> &rarr; Both workers opening</li><li><code>FinishReopen(w1)</code> &rarr; Reopening server session</li><li><code>FinishReopen(w2)</code> &rarr; Duplicate session leaked</li></ol><pre class="mermaid">stateDiagram-v2
+    s1: &quot;Both workers opening&quot;
+    s2: &quot;Duplicate session leaked&quot;
+    s3: &quot;Recovered on one new session&quot;
+    s4: &quot;Reopening server session&quot;
+    s5: &quot;Stale 404 observed&quot;
+    s6: &quot;Stale session cached&quot;
+    [*] --&gt; s6
+    s1 --&gt; s4: new session opened
+    s4 --&gt; s1: enter single-flight reopen
+    s4 --&gt; s2: new session opened
+    s4 --&gt; s5: new session opened
+    s4 --&gt; s6: new session opened
+    s5 --&gt; s3: enter single-flight reopen
+    s5 --&gt; s4: enter single-flight reopen
+    s6 --&gt; s5: request hits 404
+    s6 --&gt; s3: use fresh session
+    class s2 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+  </div>
+</section><section class="card">
+  <h2>Deterministic Engineering Gate Staleness (<code>DesignGate</code>)</h2>
+  <p class="meta">Code: <code>tools/engineering-kit/stamps.py</code>, <code>tools/engineering-kit/gate.py</code>
+     &middot; Fixed states: <strong>11</strong> (0 violations, 0 deadlocks)
+     &middot; Bug invariant caught: <strong>NoStaleRelease</strong></p>
+  <div class="grid">
+    <div><h3>Fixed Model (Verified)</h3><pre class="mermaid">stateDiagram-v2
+    s1: &quot;CAD built current&quot;
+    s2: &quot;CAD stale after spec edit&quot;
+    s3: &quot;Initial spec&quot;
+    s4: &quot;Released cleanly&quot;
+    s5: &quot;Spec edited&quot;
+    s6: &quot;Verified current&quot;
+    s7: &quot;Verified stale build&quot;
+    [*] --&gt; s3
+    s1 --&gt; s2: edit spec
+    s1 --&gt; s6: run verify stage
+    s2 --&gt; s1: run CAD stage
+    s2 --&gt; s7: run verify stage
+    s3 --&gt; s5: edit spec
+    s3 --&gt; s1: run CAD stage
+    s5 --&gt; s1: run CAD stage
+    s6 --&gt; s4: approve release
+    s6 --&gt; s7: edit spec
+    s7 --&gt; s6: run verify stage
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+    <div><h3>Broken Variant (Shortest Counterexample)</h3><ol><li><code>Init</code> &rarr; Initial spec</li><li><code>RunCad</code> &rarr; CAD built current</li><li><code>EditSpec</code> &rarr; CAD stale after spec edit</li><li><code>RunVerify</code> &rarr; Verified stale build</li><li><code>ApproveRelease</code> &rarr; Released on stale build</li></ol><pre class="mermaid">stateDiagram-v2
+    s1: &quot;CAD built current&quot;
+    s2: &quot;CAD stale after spec edit&quot;
+    s3: &quot;Initial spec&quot;
+    s4: &quot;Released cleanly&quot;
+    s5: &quot;Released on stale build&quot;
+    s6: &quot;Spec edited&quot;
+    s7: &quot;Verified current&quot;
+    s8: &quot;Verified stale build&quot;
+    [*] --&gt; s3
+    s1 --&gt; s2: edit spec
+    s1 --&gt; s7: run verify stage
+    s2 --&gt; s1: run CAD stage
+    s2 --&gt; s8: run verify stage
+    s3 --&gt; s6: edit spec
+    s3 --&gt; s1: run CAD stage
+    s6 --&gt; s1: run CAD stage
+    s7 --&gt; s4: approve release
+    s7 --&gt; s8: edit spec
+    s8 --&gt; s5: approve release
+    s8 --&gt; s7: run verify stage
+    class s5 breaks
+    classDef breaks fill:#fee2e2,stroke:#dc2626,color:#991b1b,stroke-width:2px</pre></div>
+  </div>
+</section>
+</body>
+</html>

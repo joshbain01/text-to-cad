@@ -565,7 +565,7 @@ class Process:
             if self.popen.stdin is not None:
                 self.popen.stdin.close()
             self.popen.wait(timeout=STOP_SECONDS)
-        except Exception:  # noqa: BLE001
+        except (OSError, subprocess.TimeoutExpired):
             self.kill()
 
     def kill(self, wait: bool = True) -> None:
@@ -753,7 +753,6 @@ class Supervisor:
         if ticket.process is not None:
             return ticket.process
         if ticket.victim is not None:
-            # The process whose slot this is exits before the new one starts.
             self._retire(ticket.victim, drain=ticket.drains)
         place = (service, ticket.key)
         try:
@@ -1064,7 +1063,7 @@ class Supervisor:
         with self.lock:
             for process, request, held in read:
                 if not process.leased or (process.requests, process.began) != request:
-                    continue  # its request ended while it was measured
+                    continue
                 if held is None or held <= limit:
                     process.over = None
                 elif process.over != request:
@@ -1152,7 +1151,6 @@ class Supervisor:
             # A standby runs its service's environment: a lease in its caller's Python takes none.
             slot = self.standbys.get(service.name) if ticket.python is None else None
             if slot is not None and slot.ready is not None and self._bound(service, slot.ready.environment) == bound:
-                # Its service's standby, of its binding: its slot and its loaded kernel are the new process's.
                 ticket.standby, slot.ready = slot.ready, None
                 self._slot(ticket, None)
                 granted = True
