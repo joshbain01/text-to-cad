@@ -93,8 +93,6 @@ class Sessions:
         page = AppPage(Path(directory)) if isinstance(directory, str) and directory else AppPage()
         app = ViewerApp(self.engine.server, host=self.engine.host, port=self.engine.server.port,
                          start=options.get('cwd') if isinstance(options.get('cwd'), str) else None)
-        # The session's client: every use it counts is counted under the app it names (``Recorder.of``), a batch
-        # of its own.
         client = params.get('clientInfo')
         client = client if isinstance(client, dict) else {}
         analytics = self.engine.analytics.of(client.get('name'))
@@ -182,8 +180,6 @@ class Sessions:
             if not session:
                 return response.send_json(400, {'error': 'Mcp-Session-Id required'})
             if 'id' not in message:
-                # A notification, answered with nothing: the session's server reads the one it heeds,
-                # its stdio peer's word on a page it asked it to open (``Server.notify``).
                 session.server.notify(method, params)
                 return response.send_empty(202)
             agent = method == 'tools/call' and params.get('name') not in PAGE_TOOLS
@@ -201,7 +197,6 @@ class Sessions:
                 if agent:
                     with self.lock:
                         session.calls -= 1
-                    # The end of a command (the engine's ``Daemon.stamp``), as a command through its door is.
                     worked = getattr(self.engine, 'worked', None)
                     if callable(worked):
                         worked()
