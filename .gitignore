@@ -1,7 +1,8 @@
 # macOS
 .DS_Store
 .vscode
-/.claude/
+/.claude/*
+!/.claude/skills/
 
 # Python
 __pycache__/
