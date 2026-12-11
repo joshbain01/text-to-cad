@@ -289,7 +289,7 @@ RULES: tuple[Rule, ...] = (
     # may read.
     Rule((
         "scripts/test/test-api.sh", "scripts/test/test.sh", "scripts/test/audit_prose.py",
-        "scripts/verify/**", "formal/**", ".claude/skills/**",
+        "scripts/verify/**", "formal/**", ".claude/skills/**", "tools/**",
         "scripts/release/**", "scripts/look/**",
         "scripts/git-hooks/**", "scripts/bench/**", "scripts/README.md",
         ".github/workflows/release-publish.yml", ".github/workflows/release-prepare.yml",
@@ -298,6 +298,7 @@ RULES: tuple[Rule, ...] = (
         ".antigravity-plugin/**", ".kimi-plugin/**", ".devin-plugin/**", ".muse-plugin/**",
         "*.mcp.json",
         "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE", "docs/contributing/**",
+        "docs/comparison-cad-plugin.md",
         ".gitignore",
         "models/**",
     ), NOTHING),
