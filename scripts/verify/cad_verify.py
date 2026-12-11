@@ -202,8 +202,8 @@ def _pid_looks_like_cad(pid: int) -> bool:
 
 
 def _validate_run_id(run_id: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", run_id):
-        raise SystemExit(f"invalid --run-id {run_id!r}: must match [A-Za-z0-9._-]{{1,64}}")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", run_id):
+        raise SystemExit(f"invalid --run-id {run_id!r}: must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
     return run_id
 
 
@@ -291,6 +291,8 @@ def cmd_drive(args: argparse.Namespace) -> int:
     run_id = _validate_run_id(args.run_id) if args.run_id else f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     scratch_dir = SCRATCH_ROOT / f"run-{run_id}"
     evidence_dir = EVIDENCE_ROOT / run_id
+    if evidence_dir.resolve().parent != EVIDENCE_ROOT.resolve() or scratch_dir.resolve().parent != SCRATCH_ROOT.resolve():
+        raise SystemExit(f"invalid --run-id {run_id!r}: resolved path escapes verify root")
     plan = {
         "run_id": run_id,
         "scratch_dir": str(scratch_dir),

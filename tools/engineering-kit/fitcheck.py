@@ -47,7 +47,8 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
     wall_tol = _finite(enclosure.get("min_wall_clearance", 0.2), "min_wall_clearance")
 
     # 1. Wall clearance
-    margins = [bx0 - cx0, cx1 - bx1, by0 - cy0, cy1 - by1]
+    left, right, front, back = bx0 - cx0, cx1 - bx1, by0 - cy0, cy1 - by1
+    margins = [left, right, front, back]
     min_wall = min(margins)
     checks.append(
         {
@@ -58,9 +59,19 @@ def check_fit(board: dict[str, object], enclosure: dict[str, object]) -> dict[st
         }
     )
 
-    # 2. Inner corner fillet interference (board corner vs rounded cavity corner)
+    # 2. Inner corner fillet interference (exact 4-corner radial clearance vs rounded cavity corner)
     if inner_r > 0.0:
-        corner_margin = min_wall + (board_r - inner_r) * (math.sqrt(2.0) - 1.0)
+        corner_margins: list[float] = []
+        for gx, gy in ((left, front), (right, front), (left, back), (right, back)):
+            if gx < 0.0 or gy < 0.0:
+                corner_margins.append(min(gx, gy))
+            elif gx + board_r < inner_r and gy + board_r < inner_r:
+                dx = inner_r - (gx + board_r)
+                dy = inner_r - (gy + board_r)
+                corner_margins.append(inner_r - (math.hypot(dx, dy) + board_r))
+            else:
+                corner_margins.append(min(gx, gy))
+        corner_margin = min(corner_margins)
         checks.append(
             {
                 "name": "corner_fillet_clearance",

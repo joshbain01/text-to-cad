@@ -222,6 +222,29 @@ class EngineeringKitTests(unittest.TestCase):
             self.assertFalse(stale_res["stages"]["release"]["ok"])
             self.assertEqual(stale_res["stages"]["release"]["blocked_by"], ["design"])
 
+            # Targetless check-only stage depending on a target-producing stage passes, and downstream
+            # target-bearing stage still collects upstream targets transitively through targetless stages
+            chain = [
+                {"id": "design", "target": "design.out", "inputs": ["a.txt"], "depends": [], "checks": ["mesh"]},
+                {"id": "verify", "depends": ["design"], "checks": ["mesh"]},
+                {"id": "release", "target": "release.out", "inputs": ["b.txt"], "depends": ["verify"], "checks": ["pack"]},
+            ]
+            (root / "a.txt").write_text("v1\n", encoding="utf-8")
+            (root / "design.out").write_text("d3\n", encoding="utf-8")
+            stamps.write_stamp(root, "design.out", ["a.txt"])
+            stamps.write_stamp(root, "release.out", ["b.txt", "design.out"])
+            chain_ok = gate.evaluate_dag(root, chain, check_results={"mesh": True, "pack": True})
+            self.assertTrue(chain_ok["ok"], chain_ok)
+            self.assertTrue(chain_ok["stages"]["verify"]["ok"])
+            (root / "design.out").write_text("d4\n", encoding="utf-8")
+            stamps.write_stamp(root, "design.out", ["a.txt"])
+            chain_stale = gate.evaluate_dag(root, chain, check_results={"mesh": True, "pack": True})
+            self.assertFalse(chain_stale["ok"])
+            self.assertIn("design.out", chain_stale["stages"]["release"]["stale"])
+
+            # Empty stages list fails closed
+            self.assertFalse(gate.evaluate_dag(root, [], check_results={})["ok"])
+
             # Duplicate stage IDs fail loudly
             with self.assertRaises(ValueError):
                 gate.evaluate_dag(root, [stages[0], stages[0]], check_results={"mesh": True})
@@ -341,6 +364,30 @@ class EngineeringKitTests(unittest.TestCase):
         self.assertIn("z_floor_clearance", {c["name"] for c in bot_rep["checks"] if not c["ok"]})
         with self.assertRaises(ValueError):
             fc.check_fit({**good_board, "thickness": float("nan")}, enclosure)
+
+        # Corner fillet geometry: sharp board with 3.5 mm gap inside R10 cavity has +0.8076 mm radial clearance
+        r10_enclosure = {
+            "inner_cavity": {"min": [0.0, 0.0, 0.0], "max": [107.0, 107.0, 20.0]},
+            "inner_corner_radius": 10.0,
+            "min_wall_clearance": 0.5,
+            "standoffs": [],
+        }
+        sharp_ok = fc.check_fit(
+            {"outline_bbox": [3.5, 3.5, 103.5, 103.5], "corner_radius": 0.0, "mounting_holes": [], "components": []},
+            r10_enclosure,
+        )
+        corner_ok = next(c for c in sharp_ok["checks"] if c["name"] == "corner_fillet_clearance")
+        self.assertTrue(corner_ok["ok"], corner_ok)
+        self.assertAlmostEqual(corner_ok["margin_mm"], 0.8076, places=3)
+
+        # Sharp board with 2.0 mm gap inside R10 cavity interferes (-1.3137 mm)
+        sharp_bad = fc.check_fit(
+            {"outline_bbox": [2.0, 2.0, 105.0, 105.0], "corner_radius": 0.0, "mounting_holes": [], "components": []},
+            r10_enclosure,
+        )
+        corner_bad = next(c for c in sharp_bad["checks"] if c["name"] == "corner_fillet_clearance")
+        self.assertFalse(corner_bad["ok"], corner_bad)
+        self.assertAlmostEqual(corner_bad["margin_mm"], -1.3137, places=3)
 
 
 if __name__ == "__main__":

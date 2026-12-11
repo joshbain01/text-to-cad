@@ -59,6 +59,24 @@ def evaluate_dag(
     results = check_results or {}
     memo: dict[str, dict[str, object]] = {}
 
+    def collect_upstream_targets(dep_ids: list[str], seen: frozenset[str]) -> list[str]:
+        found: list[str] = []
+        for dep in dep_ids:
+            if dep in seen or dep not in by_id:
+                continue
+            dep_stage = by_id[dep]
+            dep_target = dep_stage.get("target")
+            if dep_target:
+                t = str(dep_target)
+                if t not in found:
+                    found.append(t)
+            else:
+                nested = [str(d) for d in dep_stage.get("depends", [])]
+                for t in collect_upstream_targets(nested, seen | {dep}):
+                    if t not in found:
+                        found.append(t)
+        return found
+
     def eval_one(sid: str, stack: frozenset[str]) -> dict[str, object]:
         if sid in memo:
             return memo[sid]
@@ -70,11 +88,10 @@ def evaluate_dag(
         target = st.get("target")
         deps = [str(d) for d in st.get("depends", [])]
         inputs = [str(i) for i in st.get("inputs", [])]
-        for dep in deps:
-            dep_target = by_id.get(dep, {}).get("target")
-            if dep_target and str(dep_target) not in inputs:
-                inputs.append(str(dep_target))
         if target:
+            for dep_target in collect_upstream_targets(deps, stack | {sid}):
+                if dep_target not in inputs:
+                    inputs.append(dep_target)
             own_stale = stale_inputs(root, str(target), inputs)
         elif inputs or (not st.get("checks") and not deps):
             own_stale = ["<missing target>"]
@@ -99,7 +116,7 @@ def evaluate_dag(
 
     evaluated = {str(s["id"]): eval_one(str(s["id"]), frozenset()) for s in stages}
     return {
-        "ok": all(v["ok"] for v in evaluated.values()),
+        "ok": bool(evaluated) and all(v["ok"] for v in evaluated.values()),
         "stages": evaluated,
     }
 

@@ -65,9 +65,10 @@ class VerifyCliTest(unittest.TestCase):
         self.assertFalse((EVIDENCE_ROOT / run_id).exists())
 
     def test_rejects_traversal_run_id(self) -> None:
-        res = _run("cleanup", "--run-id", "../outside")
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("invalid --run-id", res.stderr)
+        for bad in ("../outside", ".", "..", "-leading"):
+            res = _run("cleanup", f"--run-id={bad}")
+            self.assertEqual(res.returncode, 1, f"expected rejection for {bad!r}")
+            self.assertIn("invalid --run-id", res.stderr)
 
     def test_drive_and_cleanup_preserve_evidence(self) -> None:
         run_id = f"test-{uuid.uuid4().hex[:8]}"
