@@ -289,7 +289,7 @@ RULES: tuple[Rule, ...] = (
     # may read.
     Rule((
         "scripts/test/test-api.sh", "scripts/test/test.sh", "scripts/test/audit_prose.py",
-        "formal/**", ".claude/skills/**",
+        "scripts/verify/**", "formal/**", ".claude/skills/**",
         "scripts/release/**", "scripts/look/**",
         "scripts/git-hooks/**", "scripts/bench/**", "scripts/README.md",
         ".github/workflows/release-publish.yml", ".github/workflows/release-prepare.yml",
