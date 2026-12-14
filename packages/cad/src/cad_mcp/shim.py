@@ -313,6 +313,7 @@ class Proxy:
         self.initialized = False  # whether the host said notifications/initialized
         self.app = secrets.token_urlsafe(32)
         self.lock = threading.Lock()
+        self._reopening = None  # set while one request opens the replacement session; the rest wait on it
         self.tell = None  # what sends the host a notification (``protocol.Connection.notify``), once serving
         self.offered = False  # whether the tools the server offers were logged (once: ``_declared``'s pair)
         self.unlisted = set()  # the list-changed notifications owed once the start is done
@@ -348,18 +349,29 @@ class Proxy:
 
     def _reopen(self, stale):
         """A new server session for the host's, once per ended one however many requests find it ended."""
-        with self.lock:
-            if self.initialize is None:
-                raise RpcError(UNAVAILABLE, "The engine session ended before this server was initialized.")
-            current = (self.session, self.protocol) if self.session else None
-            if current is not None and current != stale:
-                return current  # another request opened it already
-            params, initialized = self.initialize, self.initialized
-        LOG.info("opening a session on the %s server", client.COMMAND)
-        _result, session = self._open("cadgen-reopen", params)
-        if initialized:
-            self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}, session)
-        return session
+        while True:
+            with self.lock:
+                if self.initialize is None:
+                    raise RpcError(UNAVAILABLE, "The engine session ended before this server was initialized.")
+                current = (self.session, self.protocol) if self.session else None
+                if current is not None and current != stale:
+                    return current  # another request opened it already
+                in_flight = self._reopening
+                if in_flight is None:  # this request opens it
+                    in_flight = self._reopening = threading.Event()
+                    params, initialized = self.initialize, self.initialized
+                    break
+            in_flight.wait()  # another request is opening it: look again once it has
+        try:
+            LOG.info("opening a session on the %s server", client.COMMAND)
+            _result, session = self._open("cadgen-reopen", params)
+            if initialized:
+                self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}, session)
+            return session
+        finally:
+            with self.lock:
+                self._reopening = None
+            in_flight.set()
 
     @staticmethod
     def _answer(status, data):
